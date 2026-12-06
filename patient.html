@@ -1,0 +1,523 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>บันทึกอาการและยา — Palliative Home Monitor</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    body { font-family: 'Prompt', sans-serif; -webkit-tap-highlight-color: transparent; }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-800 min-h-screen pb-12">
+
+  <!-- ==================== Loading Screen ==================== -->
+  <div id="loading-view" class="min-h-screen flex flex-col items-center justify-center p-6 text-center">
+    <div class="w-12 h-12 border-4 border-teal-600 border-t-transparent rounded-full animate-spin mb-4"></div>
+    <p class="text-slate-600 font-medium">กำลังเชื่อมต่อระบบ...</p>
+  </div>
+
+  <!-- ==================== 1. หน้าลงทะเบียนผูก LINE (ครั้งแรกครั้งเดียว) ==================== -->
+  <div id="register-view" class="hidden min-h-screen flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-md border border-slate-200 p-6 w-full max-w-md">
+      <div class="text-center mb-5">
+        <div class="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-teal-600 text-white text-2xl mb-3">🩺</div>
+        <h1 class="text-xl font-bold text-slate-800">ลงทะเบียนผู้ป่วย</h1>
+        <p class="text-sm text-slate-500 mt-1">กรอกเลข HN และรหัส 4 หลักที่ได้รับจากทีมแพทย์ (ทำครั้งเดียว)</p>
+      </div>
+
+      <div id="test-mode-banner" class="hidden mb-4 p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800">
+        🧪 <strong>โหมดทดสอบ (Browser):</strong> ยังไม่ได้ใส่ LIFF ID ระบบจำลอง LINE User ID เป็น <code id="demo-uid-text" class="font-bold"></code>
+      </div>
+
+      <form id="register-form" class="space-y-4">
+        <div>
+          <label class="block text-sm font-medium text-slate-700 mb-1">รหัสผู้ป่วย (HN)</label>
+          <input type="text" id="reg-hn" required placeholder="เช่น HN-69001" class="w-full px-4 py-3 text-base border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-500" />
+        </div>
+        <div>
+          <label class="block text-sm font-medium text-slate-700 mb-1">รหัสลงทะเบียน (Register Code)</label>
+          <input type="text" id="reg-code" required placeholder="เช่น 1234" class="w-full px-4 py-3 text-base border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-500" />
+        </div>
+        <label class="flex items-start gap-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer">
+          <input type="checkbox" id="reg-consent" required class="mt-1 w-4 h-4 accent-teal-600" />
+          <span class="text-xs text-slate-600 leading-relaxed">
+            ยินยอมให้บันทึกและส่งข้อมูลอาการและการใช้ยาแก่ทีมแพทย์ผู้ดูแล เพื่อประโยชน์ในการติดตามรักษาที่บ้าน (ตาม พ.ร.บ. คุ้มครองข้อมูลส่วนบุคคล PDPA)
+          </span>
+        </label>
+        <p id="reg-error" class="text-sm text-red-600 hidden"></p>
+        <button type="submit" id="reg-btn" class="w-full py-3.5 bg-teal-600 hover:bg-teal-700 text-white font-semibold text-base rounded-xl transition">
+          ยืนยันและเริ่มใช้งาน
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== 2. หน้าหลักผู้ป่วย ==================== -->
+  <div id="main-view" class="hidden max-w-lg mx-auto">
+    <!-- Header -->
+    <header class="bg-teal-700 text-white px-5 pt-5 pb-6 rounded-b-3xl shadow-sm">
+      <div class="flex items-center justify-between">
+        <div>
+          <span id="pt-hn" class="inline-block px-2.5 py-0.5 bg-white/20 rounded-full text-xs font-medium"></span>
+          <h1 id="pt-name" class="text-xl font-bold mt-1"></h1>
+        </div>
+        <button onclick="loadPatientContext()" class="px-3 py-1.5 bg-white/15 hover:bg-white/25 rounded-lg text-xs">
+          🔄 อัปเดต
+        </button>
+      </div>
+
+      <!-- สรุปโรคคร่าวๆ -->
+      <div class="mt-4 bg-white/15 rounded-2xl p-3.5">
+        <div class="text-xs text-teal-100 font-medium mb-1">📋 สรุปโรคและแผนการดูแล</div>
+        <p id="pt-disease" class="text-sm text-white leading-relaxed"></p>
+      </div>
+    </header>
+
+    <div class="px-4 -mt-3 space-y-4">
+      <!-- รายการยาที่ใช้ล่าสุด -->
+      <section class="bg-white rounded-2xl shadow-sm border border-slate-200 p-4">
+        <h2 class="font-bold text-slate-800 text-base mb-2.5 flex items-center gap-1.5">
+          <span>💊</span> ยาที่ใช้ล่าสุด (จากทีมแพทย์)
+        </h2>
+        <div id="pt-med-list" class="space-y-2"></div>
+      </section>
+
+      <!-- ฟอร์มกด Alert รายงานอาการ -->
+      <section class="bg-white rounded-2xl shadow-sm border-2 border-teal-500 p-4">
+        <div class="flex items-center justify-between mb-3">
+          <h2 class="font-bold text-teal-800 text-lg">🚨 แจ้งอาการ / บันทึกการใช้ยา</h2>
+          <div class="flex bg-slate-100 rounded-lg p-0.5 text-xs">
+            <button type="button" id="rep-patient" onclick="setReporter('Patient')" class="px-2.5 py-1 rounded-md bg-white shadow-sm font-medium text-teal-700">ผู้ป่วย</button>
+            <button type="button" id="rep-caregiver" onclick="setReporter('Caregiver')" class="px-2.5 py-1 rounded-md text-slate-500">ผู้ดูแล</button>
+          </div>
+        </div>
+
+        <!-- 1. เลือกอาการ -->
+        <div class="mb-4">
+          <label class="block text-sm font-semibold text-slate-700 mb-2">1. เลือกอาการที่เป็นตอนนี้</label>
+          <div class="grid grid-cols-3 gap-2" id="symptom-buttons">
+            <button type="button" onclick="selectSymptom('pain', 'ปวด', true)" data-sym="pain" class="sym-btn py-2.5 px-2 rounded-xl border-2 text-sm font-medium transition">😣 ปวด</button>
+            <button type="button" onclick="selectSymptom('fatigue', 'เหนื่อย', true)" data-sym="fatigue" class="sym-btn py-2.5 px-2 rounded-xl border-2 text-sm font-medium transition">😮‍💨 เหนื่อย</button>
+            <button type="button" onclick="selectSymptom('nausea', 'คลื่นไส้', false)" data-sym="nausea" class="sym-btn py-2.5 px-2 rounded-xl border-2 text-sm font-medium transition">🤢 คลื่นไส้</button>
+            <button type="button" onclick="selectSymptom('constipation', 'ท้องผูก', false)" data-sym="constipation" class="sym-btn py-2.5 px-2 rounded-xl border-2 text-sm font-medium transition">🚽 ท้องผูก</button>
+            <button type="button" onclick="selectSymptom('other', 'อาการอื่นๆ', false)" data-sym="other" class="sym-btn col-span-2 py-2.5 px-2 rounded-xl border-2 text-sm font-medium transition">📝 อาการอื่นๆ</button>
+          </div>
+          <input type="text" id="other-symptom-input" placeholder="ระบุอาการอื่นๆ เช่น นอนไม่หลับ, เบื่ออาหาร..." class="hidden mt-2 w-full px-3 py-2 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-500" />
+        </div>
+
+        <!-- 2. เลือกคะแนน 1-10 (หรือเว้นว่างได้) -->
+        <div class="mb-4">
+          <div class="flex items-center justify-between mb-2">
+            <label class="text-sm font-semibold text-slate-700">2. ระดับความรุนแรง (1–10)</label>
+            <span id="score-hint" class="text-xs text-slate-500">1 = น้อยมาก, 10 = มากที่สุด</span>
+          </div>
+          <div class="grid grid-cols-5 gap-2" id="score-grid"></div>
+          <button type="button" id="no-score-btn" onclick="selectScore(null)" class="mt-2 w-full py-2 text-sm rounded-xl border-2 border-slate-200 text-slate-600 font-medium transition">
+            ไม่ระบุคะแนน (ประเมินเป็นตัวเลขได้ยาก)
+          </button>
+        </div>
+
+        <!-- 3. การจัดการ (ใช้ยา / ดูอาการไปก่อน) -->
+        <div class="mb-4">
+          <label class="block text-sm font-semibold text-slate-700 mb-2">3. ตอนนี้ทำอะไรไปแล้วบ้าง?</label>
+          <div class="grid grid-cols-2 gap-2.5">
+            <button type="button" id="act-observe" onclick="selectAction('observe')" class="py-3 px-3 rounded-xl border-2 text-sm font-semibold transition">
+              👀 ดูอาการไปก่อน
+            </button>
+            <button type="button" id="act-med" onclick="selectAction('took_med')" class="py-3 px-3 rounded-xl border-2 text-sm font-semibold transition">
+              💊 ใช้ยาแล้ว
+            </button>
+          </div>
+
+          <!-- ตัวเลือกยา (แสดงเมื่อเลือก "ใช้ยาแล้ว") -->
+          <div id="med-picker-box" class="hidden mt-3 p-3 bg-blue-50 border border-blue-200 rounded-xl space-y-2">
+            <label class="block text-xs font-semibold text-blue-800">เลือกยาที่ใช้:</label>
+            <select id="selected-med-dropdown" onchange="onMedSelectChange()" class="w-full px-3 py-2.5 text-sm bg-white border border-blue-300 rounded-lg focus:outline-none">
+            </select>
+            <input type="text" id="custom-med-name" placeholder="ระบุชื่อยาและขนาดที่ใช้..." class="hidden w-full px-3 py-2 text-sm bg-white border border-blue-300 rounded-lg" />
+          </div>
+        </div>
+
+        <!-- 4. บันทึกเพิ่มเติม -->
+        <div class="mb-4">
+          <label class="block text-sm font-semibold text-slate-700 mb-1">4. รายละเอียดเพิ่มเติม (ไม่บังคับ)</label>
+          <textarea id="log-note" rows="2" placeholder="เช่น ปวดหลังร้าวลงขา, กินข้าวได้น้อย..." class="w-full px-3 py-2 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-500"></textarea>
+        </div>
+
+        <button type="button" id="submit-log-btn" onclick="submitSymptomLog()" class="w-full py-3.5 bg-teal-600 hover:bg-teal-700 active:scale-[0.99] text-white font-bold text-base rounded-xl shadow-sm transition">
+          ส่งบันทึกอาการ (บันทึกเวลาอัตโนมัติ)
+        </button>
+      </section>
+
+      <!-- ประวัติล่าสุด (Timestamp Logs) -->
+      <section class="bg-white rounded-2xl shadow-sm border border-slate-200 p-4">
+        <h2 class="font-bold text-slate-800 text-base mb-3">🕒 ประวัติการบันทึกล่าสุด</h2>
+        <div id="pt-log-list" class="space-y-2.5"></div>
+      </section>
+    </div>
+  </div>
+
+  <!-- ==================== Modal แจ้งเตือน Bot Trigger ==================== -->
+  <div id="bot-modal" class="hidden fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-50">
+    <div class="bg-white rounded-2xl max-w-sm w-full p-6 shadow-2xl border-t-8" id="bot-modal-card">
+      <div class="text-4xl text-center mb-2" id="bot-modal-icon">🤖</div>
+      <h3 class="text-lg font-bold text-center text-slate-800 mb-2" id="bot-modal-title">คำแนะนำจากระบบ</h3>
+      <p class="text-sm text-slate-700 leading-relaxed bg-slate-50 p-3.5 rounded-xl border border-slate-200" id="bot-modal-message"></p>
+      <button onclick="closeBotModal()" class="mt-5 w-full py-3 bg-teal-600 hover:bg-teal-700 text-white font-semibold rounded-xl">
+        รับทราบ
+      </button>
+    </div>
+  </div>
+
+  <script>
+    // =========================================================================
+    // ตั้งค่าการเชื่อมต่อ Supabase และ LINE LIFF
+    // =========================================================================
+    const SUPABASE_URL = 'https://ffraupivewrcreujywid.supabase.co';
+    const SUPABASE_ANON_KEY = 'sb_publishable_TqVb6uxglZxQ9ZuUdU7RVQ_A1EV-H2d';
+    const LIFF_ID = 'YOUR_LIFF_ID'; // นำ LIFF ID จาก LINE Developers มาใส่ที่นี่
+
+    const db = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+    let lineUserId = null;
+    let patientMeds = [];
+    let formState = {
+      reporter: 'Patient',
+      symptom_type: 'pain',
+      symptom_label: 'ปวด',
+      score: null,
+      action_taken: 'observe'
+    };
+
+    // 1. เริ่มต้นระบบ (เชื่อมต่อ LINE LIFF หรือเข้าโหมดทดสอบ)
+    async function initApp() {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const testUid = params.get('test_uid');
+
+        if (testUid || !LIFF_ID || LIFF_ID === 'YOUR_LIFF_ID') {
+          // โหมดทดสอบบนเบราว์เซอร์ทั่วไป (ก่อนผูก LIFF จริง)
+          lineUserId = testUid || localStorage.getItem('demo_line_uid') || 'U_DEMO_001';
+          localStorage.setItem('demo_line_uid', lineUserId);
+          document.getElementById('test-mode-banner').classList.remove('hidden');
+          document.getElementById('demo-uid-text').textContent = lineUserId;
+        } else {
+          // โหมดใช้งานจริงผ่าน LINE LIFF
+          await liff.init({ liffId: LIFF_ID });
+          if (!liff.isLoggedIn()) {
+            liff.login();
+            return;
+          }
+          const profile = await liff.getProfile();
+          lineUserId = profile.userId;
+        }
+
+        renderScoreButtons();
+        selectSymptom('pain', 'ปวด', true);
+        selectAction('observe');
+        await loadPatientContext();
+      } catch (err) {
+        alert('ไม่สามารถเชื่อมต่อ LINE LIFF ได้: ' + err.message);
+      }
+    }
+
+    // 2. ดึงข้อมูลผู้ป่วยผ่าน RPC (ปลอดภัยตาม PDPA)
+    async function loadPatientContext() {
+      const { data, error } = await db.rpc('liff_get_patient_context', {
+        p_line_user_id: lineUserId
+      });
+
+      document.getElementById('loading-view').classList.add('hidden');
+
+      if (error) {
+        alert('เกิดข้อผิดพลาดในการโหลดข้อมูล: ' + error.message);
+        return;
+      }
+
+      if (!data || !data.registered) {
+        document.getElementById('register-view').classList.remove('hidden');
+        document.getElementById('main-view').classList.add('hidden');
+        return;
+      }
+
+      document.getElementById('register-view').classList.add('hidden');
+      document.getElementById('main-view').classList.remove('hidden');
+
+      // แสดงข้อมูลผู้ป่วย & สรุปโรค
+      document.getElementById('pt-hn').textContent = data.patient.hn;
+      document.getElementById('pt-name').textContent = data.patient.full_name;
+      document.getElementById('pt-disease').textContent = data.patient.disease_summary || 'ยังไม่มีบันทึกสรุปโรค';
+
+      // แสดงรายการยา
+      patientMeds = data.medications || [];
+      renderMedications();
+      populateMedDropdown();
+
+      // แสดงประวัติล่าสุด
+      renderRecentLogs(data.recent_logs || []);
+    }
+
+    // 3. ผูกบัญชี LINE กับ HN ครั้งแรก
+    document.getElementById('register-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const errEl = document.getElementById('reg-error');
+      const btn = document.getElementById('reg-btn');
+      errEl.classList.add('hidden');
+      btn.disabled = true;
+      btn.textContent = 'กำลังตรวจสอบ...';
+
+      const { data, error } = await db.rpc('liff_register_patient', {
+        p_hn: document.getElementById('reg-hn').value.trim(),
+        p_register_code: document.getElementById('reg-code').value.trim(),
+        p_line_user_id: lineUserId
+      });
+
+      btn.disabled = false;
+      btn.textContent = 'ยืนยันและเริ่มใช้งาน';
+
+      if (error || !data?.ok) {
+        errEl.textContent = data?.error || error?.message || 'ลงทะเบียนไม่สำเร็จ';
+        errEl.classList.remove('hidden');
+        return;
+      }
+
+      await loadPatientContext();
+    });
+
+    // 4. ส่วนแสดงผลรายการยาและ Dropdown
+    function renderMedications() {
+      const el = document.getElementById('pt-med-list');
+      if (!patientMeds.length) {
+        el.innerHTML = '<p class="text-sm text-slate-400">ยังไม่มีรายการยาในระบบ</p>';
+        return;
+      }
+      el.innerHTML = patientMeds.map(m => `
+        <div class="p-3 rounded-xl border ${m.med_type === 'PRN' ? 'bg-orange-50/70 border-orange-200' : 'bg-slate-50 border-slate-200'}">
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-semibold text-sm text-slate-800">${escapeHtml(m.med_name)}</span>
+            <span class="px-2 py-0.5 text-[11px] font-bold rounded-full ${m.med_type === 'PRN' ? 'bg-orange-200 text-orange-800' : 'bg-blue-100 text-blue-800'}">
+              ${m.med_type === 'PRN' ? 'ยาเมื่อมีอาการ (PRN)' : 'ยาตามเวลา'}
+            </span>
+          </div>
+          <p class="text-xs text-slate-600 mt-1">ขนาด: <strong>${escapeHtml(m.default_dose)}</strong> — ${escapeHtml(m.instruction || '')}</p>
+        </div>
+      `).join('');
+    }
+
+    function populateMedDropdown() {
+      const sel = document.getElementById('selected-med-dropdown');
+      const opts = patientMeds.map(m =>
+        `<option value="${m.id}">[${m.med_type === 'PRN' ? 'PRN' : 'ตามเวลา'}] ${escapeHtml(m.med_name)} (${escapeHtml(m.default_dose)})</option>`
+      );
+      opts.push('<option value="custom">➕ ยาอื่น / ระบุเอง</option>');
+      sel.innerHTML = opts.join('');
+      onMedSelectChange();
+    }
+
+    function onMedSelectChange() {
+      const val = document.getElementById('selected-med-dropdown').value;
+      document.getElementById('custom-med-name').classList.toggle('hidden', val !== 'custom');
+    }
+
+    // 5. จัดการปุ่มเลือกอาการ คะแนน และการจัดการ
+    function setReporter(rep) {
+      formState.reporter = rep;
+      document.getElementById('rep-patient').className = rep === 'Patient'
+        ? 'px-2.5 py-1 rounded-md bg-white shadow-sm font-medium text-teal-700'
+        : 'px-2.5 py-1 rounded-md text-slate-500';
+      document.getElementById('rep-caregiver').className = rep === 'Caregiver'
+        ? 'px-2.5 py-1 rounded-md bg-white shadow-sm font-medium text-teal-700'
+        : 'px-2.5 py-1 rounded-md text-slate-500';
+    }
+
+    function selectSymptom(type, label, recommendScore) {
+      formState.symptom_type = type;
+      formState.symptom_label = label;
+
+      document.querySelectorAll('.sym-btn').forEach(btn => {
+        const active = btn.dataset.sym === type;
+        btn.className = `sym-btn ${btn.dataset.sym === 'other' ? 'col-span-2 ' : ''}py-2.5 px-2 rounded-xl border-2 text-sm font-medium transition ${
+          active ? 'border-teal-600 bg-teal-50 text-teal-800 font-bold' : 'border-slate-200 bg-white text-slate-600'
+        }`;
+      });
+
+      document.getElementById('other-symptom-input').classList.toggle('hidden', type !== 'other');
+      document.getElementById('score-hint').textContent = recommendScore
+        ? '1 = น้อยมาก, 10 = มากที่สุด'
+        : 'ไม่บังคับคะแนน (ข้ามได้)';
+
+      if (!recommendScore) selectScore(null);
+    }
+
+    function renderScoreButtons() {
+      const grid = document.getElementById('score-grid');
+      grid.innerHTML = Array.from({ length: 10 }, (_, i) => i + 1).map(n => `
+        <button type="button" onclick="selectScore(${n})" data-score="${n}" class="score-btn py-2.5 rounded-xl border-2 text-base font-bold transition border-slate-200 bg-white text-slate-700">
+          ${n}
+        </button>
+      `).join('');
+    }
+
+    function selectScore(score) {
+      formState.score = score;
+      document.querySelectorAll('.score-btn').forEach(btn => {
+        const n = parseInt(btn.dataset.score, 10);
+        const active = n === score;
+        let activeClass = 'border-teal-600 bg-teal-600 text-white';
+        if (n >= 8) activeClass = 'border-red-600 bg-red-600 text-white';
+        else if (n >= 5) activeClass = 'border-amber-500 bg-amber-500 text-white';
+
+        btn.className = `score-btn py-2.5 rounded-xl border-2 text-base font-bold transition ${
+          active ? activeClass : 'border-slate-200 bg-white text-slate-700'
+        }`;
+      });
+
+      const noScoreBtn = document.getElementById('no-score-btn');
+      noScoreBtn.className = score === null
+        ? 'mt-2 w-full py-2 text-sm rounded-xl border-2 border-slate-600 bg-slate-100 text-slate-800 font-semibold transition'
+        : 'mt-2 w-full py-2 text-sm rounded-xl border-2 border-slate-200 bg-white text-slate-500 font-medium transition';
+    }
+
+    function selectAction(action) {
+      formState.action_taken = action;
+      document.getElementById('act-observe').className = action === 'observe'
+        ? 'py-3 px-3 rounded-xl border-2 border-teal-600 bg-teal-50 text-teal-800 text-sm font-bold transition'
+        : 'py-3 px-3 rounded-xl border-2 border-slate-200 bg-white text-slate-600 text-sm font-medium transition';
+      document.getElementById('act-med').className = action === 'took_med'
+        ? 'py-3 px-3 rounded-xl border-2 border-blue-600 bg-blue-50 text-blue-800 text-sm font-bold transition'
+        : 'py-3 px-3 rounded-xl border-2 border-slate-200 bg-white text-slate-600 text-sm font-medium transition';
+
+      document.getElementById('med-picker-box').classList.toggle('hidden', action !== 'took_med');
+    }
+
+    // 6. ส่งบันทึกอาการเข้า Supabase + รับผล Bot Trigger
+    async function submitSymptomLog() {
+      const btn = document.getElementById('submit-log-btn');
+      let label = formState.symptom_label;
+      if (formState.symptom_type === 'other') {
+        const customLabel = document.getElementById('other-symptom-input').value.trim();
+        if (customLabel) label = customLabel;
+      }
+
+      let medication_id = null, med_name = '', med_type = null, med_dose = '';
+      if (formState.action_taken === 'took_med') {
+        const selVal = document.getElementById('selected-med-dropdown').value;
+        if (selVal === 'custom') {
+          med_name = document.getElementById('custom-med-name').value.trim() || 'ยาอื่นๆ';
+        } else {
+          const found = patientMeds.find(m => m.id === selVal);
+          if (found) {
+            medication_id = found.id;
+            med_name = found.med_name;
+            med_type = found.med_type;
+            med_dose = found.default_dose;
+          }
+        }
+      }
+
+      btn.disabled = true;
+      btn.textContent = 'กำลังบันทึก...';
+
+      const { data, error } = await db.rpc('liff_submit_symptom_log', {
+        p_line_user_id: lineUserId,
+        p_symptom_type: formState.symptom_type,
+        p_symptom_label: label,
+        p_score: formState.score,
+        p_action_taken: formState.action_taken,
+        p_reporter: formState.reporter,
+        p_medication_id: medication_id,
+        p_med_name: med_name,
+        p_med_type: med_type,
+        p_med_dose: med_dose,
+        p_note: document.getElementById('log-note').value.trim()
+      });
+
+      btn.disabled = false;
+      btn.textContent = 'ส่งบันทึกอาการ (บันทึกเวลาอัตโนมัติ)';
+
+      if (error || !data?.ok) {
+        alert('บันทึกไม่สำเร็จ: ' + (data?.error || error?.message));
+        return;
+      }
+
+      // ล้างฟอร์มบางส่วน
+      document.getElementById('log-note').value = '';
+      document.getElementById('custom-med-name').value = '';
+      selectScore(null);
+      selectAction('observe');
+
+      // แสดงหน้าต่าง Bot Trigger หากเข้าเกณฑ์แจ้งเตือน
+      if (data.bot_triggered && data.bot_message) {
+        showBotModal(data.bot_level, data.bot_message);
+      } else {
+        alert('✅ บันทึกอาการเรียบร้อยแล้ว');
+      }
+
+      await loadPatientContext();
+    }
+
+    function showBotModal(level, message) {
+      const card = document.getElementById('bot-modal-card');
+      const icon = document.getElementById('bot-modal-icon');
+      const title = document.getElementById('bot-modal-title');
+      document.getElementById('bot-modal-message').textContent = message;
+
+      if (level === 'warning_contact_team') {
+        card.className = 'bg-white rounded-2xl max-w-sm w-full p-6 shadow-2xl border-t-8 border-red-600';
+        icon.textContent = '🚨';
+        title.textContent = 'คำแนะนำด่วน — กรุณาติดต่อทีมแพทย์';
+      } else {
+        card.className = 'bg-white rounded-2xl max-w-sm w-full p-6 shadow-2xl border-t-8 border-orange-500';
+        icon.textContent = '💊';
+        title.textContent = 'คำแนะนำการใช้ยาเสริม (PRN)';
+      }
+
+      document.getElementById('bot-modal').classList.remove('hidden');
+    }
+
+    function closeBotModal() {
+      document.getElementById('bot-modal').classList.add('hidden');
+    }
+
+    // 7. แสดงประวัติย้อนหลัง
+    function renderRecentLogs(logs) {
+      const el = document.getElementById('pt-log-list');
+      if (!logs.length) {
+        el.innerHTML = '<p class="text-sm text-slate-400 text-center py-4">ยังไม่มีประวัติการบันทึก</p>';
+        return;
+      }
+      el.innerHTML = logs.map(l => {
+        const dt = new Date(l.recorded_at).toLocaleString('th-TH', { dateStyle: 'short', timeStyle: 'short' });
+        const scoreTag = l.score !== null
+          ? `<span class="px-2 py-0.5 rounded-full text-xs font-bold ${l.score > 7 ? 'bg-red-100 text-red-700' : 'bg-teal-100 text-teal-800'}">${l.score}/10</span>`
+          : '<span class="text-xs text-slate-400">ไม่ระบุคะแนน</span>';
+        const actTag = l.action_taken === 'took_med'
+          ? `💊 ใช้ยา: ${escapeHtml(l.med_name)} ${escapeHtml(l.med_dose || '')}`
+          : '👀 ดูอาการไปก่อน';
+
+        return `
+          <div class="p-3 rounded-xl border ${l.is_alert ? 'border-red-200 bg-red-50/40' : 'border-slate-100 bg-slate-50'}">
+            <div class="flex items-center justify-between gap-2">
+              <div class="font-semibold text-sm text-slate-800">${escapeHtml(l.symptom_label)} ${scoreTag}</div>
+              <span class="text-xs text-slate-400">${dt}</span>
+            </div>
+            <div class="text-xs text-slate-600 mt-1">${actTag}</div>
+            ${l.note ? `<div class="text-xs text-slate-500 mt-0.5">📝 ${escapeHtml(l.note)}</div>` : ''}
+            ${l.bot_message ? `<div class="text-xs text-orange-700 mt-1.5 pt-1.5 border-t border-orange-100">🤖 ${escapeHtml(l.bot_message)}</div>` : ''}
+          </div>
+        `;
+      }).join('');
+    }
+
+    function escapeHtml(str) {
+      return String(str ?? '').replace(/[&<>"']/g, s => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[s]));
+    }
+
+    initApp();
+  </script>
+</body>
+</html>
